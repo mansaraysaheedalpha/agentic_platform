@@ -9,7 +9,7 @@ If any required setting is missing, the app fails immediately with a clear error
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, PostgresDsn, field_validator
+from pydantic import Field, PostgresDsn, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,8 +33,9 @@ class Settings(BaseSettings):
         description="Application name used in logs and API docs",
     )
 
+
     app_env: Literal["development", "staging", "production"] = Field(
-        default="developement", description="Current environment"
+        default="development", description="Current environment"
     )
 
     debug: bool = Field(
@@ -50,7 +51,8 @@ class Settings(BaseSettings):
         default=8000, description="Port to bind the API server", ge=1, le=65535
     )
 
-    database_url: str = Field(..., description="PostgreSQL connection URL")
+    # IMPROVEMENT: Use PostgresDsn for strict validation
+    database_url: PostgresDsn = Field(..., description="PostgreSQL connection URL")
 
     database_pool_size: int = Field(
         default=5, description="database connection pool size", ge=1, le=100
@@ -84,13 +86,14 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     # Validators
     # -------------------------------------------------------------------------
-    @field_validator("debug", mode="before")
-    @classmethod
-    def prevent_debug_in_production(cls, v, info):
+
+    # FIX: Use model_validator to correctly check cross-field logic
+    @model_validator(mode="after")
+    def prevent_debug_in_production(self) -> "Settings":
         """Ensure debug is never enabled in production."""
-        # We can't access other fields easily in Pydantic v2 validators
-        # So we'll validate this in a model_validator instead
-        return v
+        if self.app_env == "production" and self.debug:
+            raise ValueError("Debug mode cannot be enabled in production environment")
+        return self
 
     # -------------------------------------------------------------------------
     # Computed Properties
@@ -107,33 +110,39 @@ class Settings(BaseSettings):
         return self.app_env == "production"
 
     @property
+    def database_url_str(self) -> str:
+        """Return database URL as string (needed for SQLAlchemy)."""
+        return str(self.database_url)
+
+    @property
     def database_url_sync(self) -> str:
         """
-        Get synchronous database URL for Alembic migrations.
+        Get sync database URL for legacy tools (if needed).
+        Converts asyncpg URL to psycopg format.
         """
-        return self.database_url.replace("postgresql+asyncpg", "postgresql+psycopg")
+        url = str(self.database_url)
+        # Convert async driver to sync driver (assuming psycopg 3)
+        return url.replace("+asyncpg", "+psycopg").replace(
+            "ssl=require", "sslmode=require"
+        )
 
 
 @lru_cache
 def get_settings() -> Settings:
     """
     Get cached settings instance.
-
-    Using lru_cache ensures we only load settings once.
-    The settings are validated on first access.
     """
     return Settings()
 
 
-# -------------------------------------------------------------------------
-# Quick validation on import (optional but helpful during development)
-#
 if __name__ == "__main__":
     # Test configuration loading
-    settings = get_settings()
-    print(f"✓ Configuration loaded successfully")
-    print(f"  App: {settings.app_name}")
-    print(f"  Environment: {settings.app_env}")
-    print(f"  Debug: {settings.debug}")
-    print(f"  Database: {settings.database_url}")
-    print(f"  API: {settings.api_host}:{settings.api_port}")
+    try:
+        settings = get_settings()
+        print(f"✓ Configuration loaded successfully")
+        print(f"  App: {settings.app_name}")
+        print(f"  Environment: {settings.app_env}")
+        print(f"  Debug: {settings.debug}")
+        print(f"  Database: {settings.database_url.path} (Credentials Hidden)")
+    except Exception as e:
+        print(f"✗ Configuration failed: {e}")
