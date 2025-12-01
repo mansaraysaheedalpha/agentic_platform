@@ -1,0 +1,32 @@
+# Web Framework
+fastapi==0.109.2
+uvicorn[standard]==0.27.1
+
+# Database
+sqlalchemy==2.0.25
+alembic==1.13.1
+asyncpg==0.29.0
+psycopg[binary]==3.1.18
+
+# Validation & Settings
+pydantic==2.6.1
+pydantic-settings==2.1.0
+
+# LLM
+anthropic==0.18.1
+openai==1.58.1
+
+
+# HTTP Client (for tools)
+httpx==0.26.0
+
+# Logging
+structlog==24.1.0
+
+# Utilities
+python-dotenv==1.0.1
+python-multipart==0.0.9
+
+# Development
+pytest==7.4.4
+pytest-asyncio==0.23.4
