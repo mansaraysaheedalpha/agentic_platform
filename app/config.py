@@ -1,4 +1,4 @@
-#app/config.py
+# app/config.py
 """
 Application configuration.
 
@@ -95,6 +95,12 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     # Computed Properties
     # -------------------------------------------------------------------------
+
+    @property
+    def is_development(self) -> bool:
+        """Check if running in development mode."""
+        return self.app_env == "development"
+
     @property
     def is_production(self) -> bool:
         """Check if running in production mode."""
@@ -105,23 +111,23 @@ class Settings(BaseSettings):
         """
         Get synchronous database URL for Alembic migrations.
         """
-        return self.database_url.replace(
-            "postgresql+asyncpg", "postgresql+psycopg"
-        )
+        return self.database_url.replace("postgresql+asyncpg", "postgresql+psycopg")
 
-@lru_cache   
+
+@lru_cache
 def get_settings() -> Settings:
     """
     Get cached settings instance.
-    
+
     Using lru_cache ensures we only load settings once.
     The settings are validated on first access.
     """
     return Settings()
 
+
 # -------------------------------------------------------------------------
 # Quick validation on import (optional but helpful during development)
-# 
+#
 if __name__ == "__main__":
     # Test configuration loading
     settings = get_settings()
