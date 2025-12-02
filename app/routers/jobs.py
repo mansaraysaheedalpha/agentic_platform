@@ -6,10 +6,15 @@ Handles creating, listing, retrieving, and managing jobs
 that orchestrate the agent pipeline.
 """
 
-from uuid import UUID
+import base64
+import binascii
+import json
+from datetime import datetime
 from typing import cast
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select, func
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -17,14 +22,42 @@ from app.core.logger import get_logger
 from app.models.job import Job, JobStatus
 from app.schemas.job import (
     JobCreate,
-    JobResponse,
     JobListResponse,
+    JobResponse,
     JobUpdate,
 )
 
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["Jobs"])
+
+
+def _encode_cursor(job: Job) -> str:
+    """
+    Encode a job's position into an opaque cursor string.
+    Cursor format: base64(json({created_at, id}))
+    """
+    payload = {
+        "created_at": job.created_at.isoformat(),
+        "id": str(job.id),
+    }
+    raw = json.dumps(payload).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("utf-8")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
+    """
+    Decode a cursor string back into its components.
+    """
+    try:
+        decoded = base64.urlsafe_b64decode(cursor.encode("utf-8")).decode("utf-8")
+        data = json.loads(decoded)
+        created_at = datetime.fromisoformat(data["created_at"])
+        job_id = UUID(data["id"])
+    except (ValueError, KeyError, json.JSONDecodeError, binascii.Error):
+        raise HTTPException(status_code=400, detail="Invalid cursor value")
+
+    return created_at, job_id
 
 
 # -----------------------------------------------------------------------------
@@ -79,37 +112,71 @@ async def create_job(
 )
 async def list_jobs(
     db: AsyncSession = Depends(get_db),
-    page: int = Query(default=1, ge=1, description="Page number"),
+    cursor: str | None = Query(
+        default=None,
+        description="Opaque cursor returned from a previous response",
+    ),
     page_size: int = Query(default=20, ge=1, le=100, description="Items per page"),
     status: JobStatus | None = Query(default=None, description="Filter by status"),
 ) -> JobListResponse:
     """
-    List jobs with pagination and optional status filter.
+    List jobs with cursor-based pagination.
     """
-    # Build query
-    query = select(Job).order_by(Job.created_at.desc())
+    # 1. Base Query
+    # Ordering must be deterministic: created_at desc, then ID desc (as tie-breaker)
+    query = select(Job).order_by(Job.created_at.desc(), Job.id.desc())
     count_query = select(func.count(Job.id))
 
-    # Apply status filter
+    # 2. Filters
+    filters = []
     if status:
-        query = query.where(Job.status == status)
-        count_query = count_query.where(Job.status == status)
+        filters.append(Job.status == status)
 
-    # Get total count
+    if filters:
+        query = query.where(*filters)
+        count_query = count_query.where(*filters)
+
+    # 3. Apply Cursor (Keyset Pagination)
+    cursor_created_at: datetime | None = None
+    cursor_job_id: UUID | None = None
+
+    if cursor:
+        cursor_created_at, cursor_job_id = _decode_cursor(cursor)
+
+        # Logic: Get rows where (created_at, id) < (cursor_created_at, cursor_id)
+        # SQL Equivalent:
+        # WHERE created_at < cursor_time
+        # OR (created_at = cursor_time AND id < cursor_id)
+        pagination_filter = or_(
+            Job.created_at < cursor_created_at,
+            and_(Job.created_at == cursor_created_at, Job.id < cursor_job_id),
+        )
+        query = query.where(pagination_filter)
+
+    # 4. Fetch Data (Over-fetch by 1 to detect next page)
+    result = await db.execute(query.limit(page_size + 1))
+    job_rows = result.scalars().all()
+
+    has_more = len(job_rows) > page_size
+    jobs = job_rows[:page_size]
+
+    # 5. Generate Next Cursor
+    next_cursor = None
+    if has_more and jobs:
+        next_cursor = _encode_cursor(jobs[-1])
+
+    # 6. Calculate Totals
     total_result = await db.execute(count_query)
     total = total_result.scalar() or 0
 
-    # Apply pagination
-    # TODO: Switch to cursor-based pagination for better performance at scale (>10k rows)
-    offset = (page - 1) * page_size
-    query = query.offset(offset).limit(page_size)
-
-    # Execute query
-    result = await db.execute(query)
-    jobs = result.scalars().all()
-
-    # Calculate total pages
     total_pages = (total + page_size - 1) // page_size if total > 0 else 1
+
+    # OPTIMIZATION: If using cursor, skip expensive "current page" calculation.
+    # Standard practice for infinite scroll is to return 0 or -1 for page when using cursors.
+    # If the client provided no cursor (page 1), we know we are on page 1.
+    page = 1
+    if cursor:
+        page = 0  # 0 indicates "unknown page due to cursor navigation"
 
     return JobListResponse(
         items=cast(list[JobResponse], jobs),
@@ -117,6 +184,7 @@ async def list_jobs(
         page=page,
         page_size=page_size,
         total_pages=total_pages,
+        next_cursor=next_cursor,
     )
 
 
@@ -139,7 +207,6 @@ async def get_job(
     Get a job by its ID.
     Raises 404 if job not found.
     """
-    # Use select() instead of get() for async consistency
     result = await db.execute(select(Job).where(Job.id == job_id))
     job = result.scalar_one_or_none()
 
@@ -220,9 +287,6 @@ async def delete_job(
         raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
 
     await db.delete(job)
-    # Commit happens automatically via dependency or can be forced here
-    # In this pattern, the dependency handles commit on exit if no error
-
     logger.info("Job deleted", job_id=str(job_id))
 
 

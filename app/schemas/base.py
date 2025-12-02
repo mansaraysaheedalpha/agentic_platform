@@ -26,7 +26,6 @@ class BaseSchema(BaseModel):
         validate_assignment=True,
         # Strip whitespace from strings
         str_strip_whitespace=True,
-        # Removed 'serialize_by_alias' as it is not a valid ConfigDict key in v2
     )
 
 
@@ -60,9 +59,12 @@ class PaginatedResponse(BaseSchema, Generic[T]):
     page: int
     page_size: int
     total_pages: int
+    next_cursor: str | None = None
 
     @property
     def has_next(self) -> bool:
+        if self.next_cursor is not None:
+            return True
         return self.page < self.total_pages
 
     @property
