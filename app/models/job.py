@@ -1,4 +1,4 @@
-#models/job.py
+# models/job.py
 """
 Job model - tracks agent pipeline executions.
 
@@ -50,6 +50,14 @@ class Job(BaseModel, TimestampMixin):
     # Core Fields
     # -------------------------------------------------------------------------
 
+    tenant_id: Mapped[str] = mapped_column(
+        String(50),
+        default="default",
+        nullable=False,
+        index=True,
+        doc="ID of the organization/user who owns this job",
+    )
+    
     title: Mapped[str] = mapped_column(
         String(255),
         nullable=False,

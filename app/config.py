@@ -33,7 +33,6 @@ class Settings(BaseSettings):
         description="Application name used in logs and API docs",
     )
 
-
     app_env: Literal["development", "staging", "production"] = Field(
         default="development", description="Current environment"
     )
@@ -51,7 +50,6 @@ class Settings(BaseSettings):
         default=8000, description="Port to bind the API server", ge=1, le=65535
     )
 
-    # IMPROVEMENT: Use PostgresDsn for strict validation
     database_url: PostgresDsn = Field(..., description="PostgreSQL connection URL")
 
     database_pool_size: int = Field(
@@ -62,12 +60,18 @@ class Settings(BaseSettings):
     # LLM Providers
     # -------------------------------------------------------------------------
     anthropic_api_key: str = Field(..., description="Anthropic API key for Claude")
+    openai_api_key: str = Field(..., description="OpenAI API key for GPT")
+    gemini_api_key: str = Field(..., description="Google Gemini API key")
 
-    default_model: str = Field(
-        default="claude-sonnet-4-20250514", description="Default Claude model to use"
+    tavily_api_key: str | None = Field(
+        default=None,
+        description="Tavily API key for web search (optional)",
     )
 
-    openai_api_key: str = Field(..., description="OPENAI API Key for GPT")
+    default_model: str = Field(
+        default="claude-sonnet-4-5-20250929",
+        description="Default model to use for agents",
+    )
 
     # -------------------------------------------------------------------------
     # Logging
@@ -87,7 +91,6 @@ class Settings(BaseSettings):
     # Validators
     # -------------------------------------------------------------------------
 
-    # FIX: Use model_validator to correctly check cross-field logic
     @model_validator(mode="after")
     def prevent_debug_in_production(self) -> "Settings":
         """Ensure debug is never enabled in production."""
@@ -114,18 +117,6 @@ class Settings(BaseSettings):
         """Return database URL as string (needed for SQLAlchemy)."""
         return str(self.database_url)
 
-    @property
-    def database_url_sync(self) -> str:
-        """
-        Get sync database URL for legacy tools (if needed).
-        Converts asyncpg URL to psycopg format.
-        """
-        url = str(self.database_url)
-        # Convert async driver to sync driver (assuming psycopg 3)
-        return url.replace("+asyncpg", "+psycopg").replace(
-            "ssl=require", "sslmode=require"
-        )
-
 
 @lru_cache
 def get_settings() -> Settings:
@@ -133,16 +124,3 @@ def get_settings() -> Settings:
     Get cached settings instance.
     """
     return Settings()
-
-
-if __name__ == "__main__":
-    # Test configuration loading
-    try:
-        settings = get_settings()
-        print(f"✓ Configuration loaded successfully")
-        print(f"  App: {settings.app_name}")
-        print(f"  Environment: {settings.app_env}")
-        print(f"  Debug: {settings.debug}")
-        print(f"  Database: {settings.database_url.path} (Credentials Hidden)")
-    except Exception as e:
-        print(f"✗ Configuration failed: {e}")

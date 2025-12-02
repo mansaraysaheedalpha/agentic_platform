@@ -10,26 +10,55 @@ import base64
 import binascii
 import json
 from datetime import datetime
-from typing import cast
+from typing import Annotated, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import and_, func, or_, select
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.llm import LLMService
 from app.core.logger import get_logger
 from app.models.job import Job, JobStatus
+from app.repositories.agent_run import AgentRunRepository
+from app.repositories.artifact import ArtifactRepository
+from app.repositories.job import JobRepository
 from app.schemas.job import (
     JobCreate,
     JobListResponse,
     JobResponse,
     JobUpdate,
 )
+from app.services.orchestrator import Orchestrator
 
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["Jobs"])
+
+
+# -----------------------------------------------------------------------------
+# Dependencies
+# -----------------------------------------------------------------------------
+
+
+def get_job_repository(db: AsyncSession = Depends(get_db)) -> JobRepository:
+    """Dependency to get JobRepository instance."""
+    return JobRepository(db)
+
+
+def get_orchestrator(db: AsyncSession = Depends(get_db)) -> Orchestrator:
+    """Dependency to get Orchestrator instance with all required services."""
+    return Orchestrator(
+        job_repo=JobRepository(db),
+        run_repo=AgentRunRepository(db),
+        artifact_repo=ArtifactRepository(db),
+        llm=LLMService(),
+    )
+
+
+# Type aliases for cleaner function signatures
+JobRepo = Annotated[JobRepository, Depends(get_job_repository)]
+OrchestratorDep = Annotated[Orchestrator, Depends(get_orchestrator)]
 
 
 def _encode_cursor(job: Job) -> str:
@@ -74,7 +103,7 @@ def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
 )
 async def create_job(
     job_data: JobCreate,
-    db: AsyncSession = Depends(get_db),
+    repo: JobRepo,
 ) -> Job:
     """
     Create a new job.
@@ -82,17 +111,12 @@ async def create_job(
     """
     logger.info("Creating new job", title=job_data.title)
 
-    job = Job(
+    job = await repo.create(
         title=job_data.title,
         description=job_data.description,
         user_input=job_data.user_input,
-        # Map Pydantic 'metadata' field to SQLAlchemy 'job_metadata' column
         job_metadata=job_data.metadata,
     )
-
-    db.add(job)
-    await db.flush()  # Get the ID without committing
-    await db.refresh(job)  # Load all fields (created_at, etc.)
 
     logger.info("Job created", job_id=str(job.id), title=job.title)
 
@@ -111,7 +135,7 @@ async def create_job(
     description="Retrieve a paginated list of jobs with optional filtering",
 )
 async def list_jobs(
-    db: AsyncSession = Depends(get_db),
+    repo: JobRepo,
     cursor: str | None = Query(
         default=None,
         description="Opaque cursor returned from a previous response",
@@ -122,61 +146,35 @@ async def list_jobs(
     """
     List jobs with cursor-based pagination.
     """
-    # 1. Base Query
-    # Ordering must be deterministic: created_at desc, then ID desc (as tie-breaker)
-    query = select(Job).order_by(Job.created_at.desc(), Job.id.desc())
-    count_query = select(func.count(Job.id))
-
-    # 2. Filters
-    filters = []
-    if status:
-        filters.append(Job.status == status)
-
-    if filters:
-        query = query.where(*filters)
-        count_query = count_query.where(*filters)
-
-    # 3. Apply Cursor (Keyset Pagination)
+    # 1. Parse cursor if provided
     cursor_created_at: datetime | None = None
     cursor_job_id: UUID | None = None
 
     if cursor:
         cursor_created_at, cursor_job_id = _decode_cursor(cursor)
 
-        # Logic: Get rows where (created_at, id) < (cursor_created_at, cursor_id)
-        # SQL Equivalent:
-        # WHERE created_at < cursor_time
-        # OR (created_at = cursor_time AND id < cursor_id)
-        pagination_filter = or_(
-            Job.created_at < cursor_created_at,
-            and_(Job.created_at == cursor_created_at, Job.id < cursor_job_id),
-        )
-        query = query.where(pagination_filter)
-
-    # 4. Fetch Data (Over-fetch by 1 to detect next page)
-    result = await db.execute(query.limit(page_size + 1))
-    job_rows = result.scalars().all()
+    # 2. Fetch jobs using repository (returns page_size + 1 for has_more detection)
+    job_rows = await repo.list_with_cursor(
+        page_size=page_size,
+        cursor_created_at=cursor_created_at,
+        cursor_job_id=cursor_job_id,
+        status=status,
+    )
 
     has_more = len(job_rows) > page_size
-    jobs = job_rows[:page_size]
+    jobs = list(job_rows[:page_size])
 
-    # 5. Generate Next Cursor
+    # 3. Generate next cursor
     next_cursor = None
     if has_more and jobs:
         next_cursor = _encode_cursor(jobs[-1])
 
-    # 6. Calculate Totals
-    total_result = await db.execute(count_query)
-    total = total_result.scalar() or 0
-
+    # 4. Get total count
+    total = await repo.count(status=status)
     total_pages = (total + page_size - 1) // page_size if total > 0 else 1
 
-    # OPTIMIZATION: If using cursor, skip expensive "current page" calculation.
-    # Standard practice for infinite scroll is to return 0 or -1 for page when using cursors.
-    # If the client provided no cursor (page 1), we know we are on page 1.
-    page = 1
-    if cursor:
-        page = 0  # 0 indicates "unknown page due to cursor navigation"
+    # Page number: 1 if no cursor, 0 if using cursor (unknown position)
+    page = 1 if not cursor else 0
 
     return JobListResponse(
         items=cast(list[JobResponse], jobs),
@@ -201,14 +199,13 @@ async def list_jobs(
 )
 async def get_job(
     job_id: UUID,
-    db: AsyncSession = Depends(get_db),
+    repo: JobRepo,
 ) -> Job:
     """
     Get a job by its ID.
     Raises 404 if job not found.
     """
-    result = await db.execute(select(Job).where(Job.id == job_id))
-    job = result.scalar_one_or_none()
+    job = await repo.get(job_id)
 
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
@@ -230,31 +227,21 @@ async def get_job(
 async def update_job(
     job_id: UUID,
     job_data: JobUpdate,
-    db: AsyncSession = Depends(get_db),
+    repo: JobRepo,
 ) -> Job:
     """
     Update a job's title, description, or metadata.
     Only non-null fields in the request will be updated.
     """
-    result = await db.execute(select(Job).where(Job.id == job_id))
-    job = result.scalar_one_or_none()
+    # Build update kwargs, mapping 'metadata' -> 'job_metadata'
+    update_data = job_data.model_dump(exclude_unset=True)
+    if "metadata" in update_data:
+        update_data["job_metadata"] = update_data.pop("metadata")
+
+    job = await repo.update(job_id, **update_data)
 
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
-
-    # Update only provided fields
-    update_data = job_data.model_dump(exclude_unset=True)
-
-    for field, value in update_data.items():
-        if field == "metadata":
-            # Map API 'metadata' -> DB 'job_metadata'
-            # Note: This is a full replacement of the metadata dictionary
-            setattr(job, "job_metadata", value)
-        else:
-            setattr(job, field, value)
-
-    await db.flush()
-    await db.refresh(job)
 
     logger.info("Job updated", job_id=str(job_id))
 
@@ -274,19 +261,17 @@ async def update_job(
 )
 async def delete_job(
     job_id: UUID,
-    db: AsyncSession = Depends(get_db),
+    repo: JobRepo,
 ) -> None:
     """
     Delete a job.
     This also deletes all associated agent runs and artifacts (CASCADE).
     """
-    result = await db.execute(select(Job).where(Job.id == job_id))
-    job = result.scalar_one_or_none()
+    deleted = await repo.delete(job_id)
 
-    if job is None:
+    if not deleted:
         raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
 
-    await db.delete(job)
     logger.info("Job deleted", job_id=str(job_id))
 
 
@@ -303,17 +288,56 @@ async def delete_job(
 )
 async def cancel_job(
     job_id: UUID,
-    db: AsyncSession = Depends(get_db),
+    repo: JobRepo,
 ) -> Job:
     """
     Cancel a job.
     Only jobs in PENDING or RUNNING status can be cancelled.
     """
-    result = await db.execute(select(Job).where(Job.id == job_id))
-    job = result.scalar_one_or_none()
+    try:
+        job = await repo.cancel(job_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+
+    logger.info("Job cancelled", job_id=str(job_id))
+
+    return job
+
+
+@router.post(
+    "/{job_id}/run",
+    response_model=JobResponse,
+    summary="Run a job",
+    description="Start executing a job through the agent pipeline",
+)
+async def run_job(
+    job_id: UUID,
+    background_tasks: BackgroundTasks,
+    repo: JobRepo,
+    orchestrator: OrchestratorDep,
+) -> Job:
+    """
+    Start executing a job through the agent pipeline.
+
+    The job execution runs in the background. The response returns
+    immediately with the job in RUNNING status.
+
+    Only jobs in PENDING status can be started.
+    """
+    # 1. Verify job exists
+    job = await repo.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+
+    # 2. Check job is in valid state to start
+    if job.status == JobStatus.RUNNING:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Job {job_id} is already running",
+        )
 
     if job.is_finished:
         raise HTTPException(
@@ -321,10 +345,9 @@ async def cancel_job(
             detail=f"Job {job_id} is already finished with status: {job.status}",
         )
 
-    job.cancel()
-    await db.flush()
-    await db.refresh(job)
+    # 3. Queue background execution
+    logger.info("Queueing job for execution", job_id=str(job_id))
+    background_tasks.add_task(orchestrator.run_job, job_id)
 
-    logger.info("Job cancelled", job_id=str(job_id))
-
+    # 4. Return the job (background task will update it asynchronously)
     return job

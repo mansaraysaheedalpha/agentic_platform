@@ -9,19 +9,27 @@ asyncpg==0.29.0
 psycopg[binary]==3.1.18
 
 # Validation & Settings
-pydantic==2.6.1
-pydantic-settings==2.1.0
+pydantic>=2.9.0,<3.0.0
+pydantic-settings>=2.3.0,<3.0.0
+
 
 # LLM
-anthropic==0.18.1
-openai==1.58.1
+tenacity>=8.2.0
+google-genai>=1.52.0
+anthropic>=0.75.0
+openai>=1.40.0
 
+tavily-python>=0.5.2
 
 # HTTP Client (for tools)
-httpx==0.26.0
+httpx>=0.28.1,<1.0.0
+
 
 # Logging
 structlog==24.1.0
+
+# Async File I/O
+aiofiles>=24.1.0
 
 # Utilities
 python-dotenv==1.0.1

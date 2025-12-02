@@ -10,8 +10,8 @@ from app.schemas.job import (
     JobListResponse,
     JobUpdate,
 )
-from app.schemas.agent import AgentRunResponse, AgentRunCreate
-from app.schemas.artifact import ArtifactResponse, ArtifactCreate
+from app.schemas.agent import AgentRunResponse, AgentRunCreate, AgentRunListResponse
+from app.schemas.artifact import ArtifactResponse, ArtifactCreate, ArtifactListResponse
 
 __all__ = [
     # Base
@@ -27,7 +27,9 @@ __all__ = [
     # Agent
     "AgentRunResponse",
     "AgentRunCreate",
+    "AgentRunListResponse",
     # Artifact
     "ArtifactResponse",
     "ArtifactCreate",
+    "ArtifactListResponse",
 ]

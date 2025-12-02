@@ -10,7 +10,7 @@ from uuid import UUID
 from pydantic import ConfigDict
 
 from app.models.agent_run import AgentRunStatus
-from app.schemas.base import BaseSchema, TimestampSchema, IdentifiableSchema
+from app.schemas.base import BaseSchema, TimestampSchema, IdentifiableSchema, PaginatedResponse
 
 
 class AgentRunResponse(IdentifiableSchema, TimestampSchema):
@@ -58,3 +58,9 @@ class AgentRunCreate(BaseSchema):
     agent_name: str
     sequence_number: int
     input_data: dict[str, Any] | None = None
+
+
+class AgentRunListResponse(PaginatedResponse[AgentRunResponse]):
+    """Paginated list of agent runs."""
+
+    pass

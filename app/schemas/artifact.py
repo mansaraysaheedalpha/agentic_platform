@@ -9,7 +9,7 @@ from uuid import UUID
 from pydantic import Field, ConfigDict
 
 from app.models.artifact import ArtifactType
-from app.schemas.base import BaseSchema, IdentifiableSchema, TimestampSchema
+from app.schemas.base import BaseSchema, IdentifiableSchema, TimestampSchema, PaginatedResponse
 
 
 class ArtifactResponse(IdentifiableSchema, TimestampSchema):
@@ -52,3 +52,9 @@ class ArtifactCreate(BaseSchema):
     content: str | None = None
     description: str | None = None
     metadata: dict[str, Any] | None = None
+
+
+class ArtifactListResponse(PaginatedResponse[ArtifactResponse]):
+    """Paginated list of artifacts."""
+
+    pass

@@ -20,7 +20,7 @@ from app.config import get_settings
 from app.core.database import init_db, close_db
 from app.core.exceptions import AgenticPlatformError
 from app.core.logger import setup_logging, get_logger
-from app.routers import health_router, jobs_router
+from app.routers import health_router, jobs_router, agent_runs_router, artifacts_router
 
 logger = get_logger(__name__)
 
@@ -117,6 +117,8 @@ def create_app() -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(jobs_router)
+    app.include_router(agent_runs_router)
+    app.include_router(artifacts_router)
 
     # -------------------------------------------------------------------------
     # Root Endpoint
